@@ -1,0 +1,16 @@
+# environment and large local data
+.venv/
+models/
+cache/
+__pycache__/
+*.pyc
+
+# build output
+build/
+dist/
+installer/
+*.log
+
+# per-user settings (may hold an API key or personal presets)
+settings.json
+user_presets.json
