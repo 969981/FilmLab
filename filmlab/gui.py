@@ -1275,7 +1275,14 @@ class MainWindow(QMainWindow):
 
     def _stock_changed(self):
         st = STOCKS[self.params["stock"]]
-        self.lbl_stock.setText(st["name"].split(" — ", 1)[-1] + f"  ·  ISO {st['iso']}")
+        none = st["kind"] == "none"
+        self.lbl_stock.setText(st["name"].split(" — ", 1)[-1] + ("" if none else f"  ·  ISO {st['iso']}"))
+        self.curves.setVisible(not none)
+        if none:
+            # nothing film-specific applies: no curves, no B&W filter
+            self.cb_filter.setEnabled(False)
+            self.sliders["bw_tone"].setEnabled(False)
+            return
         bw = st["kind"] == "bw"
         self.cb_filter.setEnabled(bw)
         self.sliders["bw_tone"].setEnabled(bw)

@@ -100,7 +100,7 @@ The attached studies set the calibration references:
 
 Portrait 400 · Portrait 160 · Vivid 100 · Consumer 200 · Cine 500T (no remjet) · Vivid Slide 50 · Natural Slide 100 · Classic B&W 400 · Fine B&W 100 · B&W 3200
 
-There are also 18 ready-made presets. Your own presets are saved in `user_presets.json`.
+There are also 18 ready-made presets, plus **None — no film simulation**, which shows and exports the photo with only your edits and AI edits applied (no grain, no film colour, no print). Your own presets are saved in `user_presets.json`.
 
 ## Tips
 

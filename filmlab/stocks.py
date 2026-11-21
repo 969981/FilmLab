@@ -11,6 +11,10 @@ green-sensitive -> magenta dye, blue-sensitive -> yellow dye].
 
 # ----------------------------------------------------------------------------- stocks
 STOCKS = {
+    "none": dict(
+        name="None — no film simulation: your photo with your edits only",
+        kind="none", iso=0,
+    ),
     "portrait400": dict(
         name="Portrait 400 — colour negative, wide latitude, warm skin tones",
         kind="neg", iso=400, balance="daylight",
@@ -209,6 +213,7 @@ DEFAULTS = dict(
 
 # ---------------------------------------------------------------------- presets
 PRESETS = {
+    "None — no film simulation": dict(stock="none"),
     "Portrait 400 — daylight": dict(stock="portrait400"),
     "Portrait 400 — overexposed +1 (pastel)": dict(stock="portrait400", exposure_ev=1.0, print_exposure=-0.2),
     "Portrait 160 — fine studio": dict(stock="portrait160"),

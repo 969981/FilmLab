@@ -622,6 +622,22 @@ class Engine:
         n = full_long_side if full_long_side else max(shape[:2])
         return long_mm * 1000.0 / n
 
+    @staticmethod
+    def _process_digital(rgb, p, meter_gain, prog, white_level, source_raw, ev_mask, frame):
+        """"None" stock: no film at all. Only exposure, the manual edits (light, colour, local
+        tone, dodge & burn, lens) and the RAW base rendering, then straight to display."""
+        prog(0.2, "Applying edits (no film simulation)")
+        H, W, _ = rgb.shape
+        gain = meter_gain * 2 ** float(p["exposure_ev"]) / 0.18
+        flat = np.maximum(rgb.reshape(-1, 3), 0.0)
+        from .edits import local_adjust, lens_optics
+        img2 = lens_optics(flat.reshape(H, W, 3), p, frame)
+        flat = local_adjust(img2, p, gain, ev_mask, frame).reshape(-1, 3)
+        flat = scene_adjust(flat, p, gain, source_raw)
+        out = np.clip(flat * (gain * 0.18), 0.0, 1.0).reshape(H, W, 3).astype(np.float32)
+        prog(1.0, "Done")
+        return out
+
     def process(self, rgb, params, meter_gain, px_um, progress=None, full_long_side=None,
                 white_level=None, source_raw=False, ev_mask=None, frame=None):
         """rgb: (H, W, 3) linear sRGB float32 (scene referred). Returns display-linear sRGB."""
@@ -631,6 +647,8 @@ class Engine:
 
         p = dict(DEFAULTS)
         p.update(params)
+        if STOCKS.get(p["stock"], {}).get("kind") == "none":
+            return self._process_digital(rgb, p, meter_gain, prog, white_level, source_raw, ev_mask, frame)
         prog(0.02, "Compiling film model")
         m = self.model(p)
         H, W, _ = rgb.shape
