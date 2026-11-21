@@ -254,16 +254,18 @@ def bokeh_prompt(focus=None, strength=1.0, subject=""):
     subject = (subject or "").strip().rstrip(".")
     if subject:
         sharp = subject[0].upper() + subject[1:]
-        blur = "everything in front of it and behind it"
     elif focus is not None:
         sharp = f"The subject in the {_where(*focus)}"
-        blur = "everything in front of it and behind it"
     else:
         sharp = "The main subject"
-        blur = "the foreground and the background"
-    return (f"Make it look shot on a vintage 58mm lens wide open at {lens}: {depth} depth of field. {sharp} stays "
-            f"in sharp focus while {blur} melts into soft, creamy, slightly swirly bokeh with round out-of-focus "
-            "highlights. Keep the composition, light and colours the same. Natural photograph.")
+    # The AI must only defocus what is already there: phrases like "everything in front of it"
+    # made it invent foreground leaves, branches and light spots, so that is forbidden explicitly.
+    return (f"Change only the focus of this photograph, as if it were shot with a vintage 58mm lens wide open "
+            f"at {lens}: {depth} depth of field. {sharp} stays in sharp focus; everything else that is already "
+            "in the photo goes softly out of focus according to its distance, with creamy, slightly swirly bokeh "
+            "and round out-of-focus highlights. Do not add anything new: no leaves, branches, plants, lines, "
+            "objects or light spots that are not in the original photo. Keep the composition, the objects, the "
+            "light and the colours the same. Natural photograph.")
 
 
 DEPTH_REPO = "depth-anything/Depth-Anything-V2-Small-hf"
