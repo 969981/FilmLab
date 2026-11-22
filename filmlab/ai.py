@@ -209,7 +209,12 @@ class LocalEditor:
         except Exception:
             pass
 
-    def edit(self, img8, prompt, steps=4, seed=0, max_side=1536, progress=None):
+    def edit(self, img8, prompt, steps=4, seed=0, max_side=1536, progress=None, keep_mask=None):
+        """keep_mask: optional float map (any size, 0..1) of areas that must stay as in img8.
+        It is applied INSIDE the generation (differential diffusion): after each denoising step
+        those areas are reset to the photo's own latent at the current noise level, so the model
+        renders everything else around a subject that stays sharp - and blends the transition
+        itself, instead of a sharp subject being pasted onto a render afterwards."""
         import torch
         from PIL import Image
         self.load(progress)
@@ -220,10 +225,32 @@ class LocalEditor:
         im = im.resize((w, h), Image.LANCZOS)
         if progress:
             progress(0.3, f"Generating with FLUX.2 [klein] — {self.mode}…")
+        keep = None
+        if keep_mask is not None:
+            pipe = self.pipe
+            dev = pipe._execution_device
+            dt = pipe.transformer.dtype if hasattr(pipe.transformer, "dtype") else torch.bfloat16
+            with torch.no_grad():
+                x = pipe.image_processor.preprocess(im, height=h, width=w).to(dev, dtype=pipe.vae.dtype)
+                x0 = pipe._encode_vae_image(x, torch.Generator("cpu").manual_seed(0))
+                x0 = pipe._pack_latents(x0).to(dev, dt)                        # (1, N, C)
+            th, tw = h // 16, w // 16
+            m = np.asarray(Image.fromarray((np.clip(keep_mask, 0, 1) * 255).astype(np.uint8))
+                           .resize((tw, th), Image.BILINEAR), np.float32) / 255.0
+            m_t = torch.from_numpy(m.reshape(1, -1, 1)).to(dev, dt)
+            noise = torch.randn(x0.shape, generator=torch.Generator("cpu").manual_seed(int(seed) + 1)).to(dev, dt)
+            keep = (x0, m_t, noise)
 
         def cb(pipe, i, t, kw):
             if progress:
                 progress(0.3 + 0.65 * (i + 1) / steps, f"FLUX.2 [klein] step {i + 1}/{steps}")
+            if keep is not None and i < steps - 1:
+                x0, m_t, noise = keep
+                sig = float(pipe.scheduler.sigmas[i + 1])
+                target = (1.0 - sig) * x0 + sig * noise                         # photo at this noise level
+                # soft edges: a token stays tied to the photo for as many steps as its mask value
+                wgt = torch.clamp((m_t - (i + 1) / steps) * steps + 1.0, 0, 1)
+                kw["latents"] = kw["latents"] * (1 - wgt) + target * wgt
             return kw
 
         gen = torch.Generator("cpu").manual_seed(int(seed))
@@ -268,11 +295,66 @@ def bokeh_prompt(focus=None, strength=1.0, subject=""):
             "light and the colours the same. Natural photograph.")
 
 
+def bokeh_refine_prompt(strength=1.0):
+    """For a photo that FilmLab has already defocused physically (correct focus, no halos):
+    the AI only turns the existing blur into vintage-lens bokeh and must not move the focus."""
+    lens = "f/1.2" if strength >= 1.4 else "f/1.4" if strength >= 0.8 else "f/2"
+    return (f"This photograph was taken with a vintage 58mm lens wide open at {lens}. Make the areas that are "
+            "already out of focus look like natural optical bokeh from that lens: creamy, slightly swirly, with "
+            "soft round out-of-focus highlights. Keep every sharp area exactly as sharp as it is; do not sharpen "
+            "blurred areas and do not blur sharp areas. Do not add anything new: no leaves, branches, lines, "
+            "objects or light spots that are not in the photo. Keep the composition, the objects, the light and "
+            "the colours the same. Natural photograph.")
+
+
 DEPTH_REPO = "depth-anything/Depth-Anything-V2-Small-hf"
 
 
 def depth_ai_available():
     return local_ai_available()
+
+
+SEG_REPO = "facebook/sam-vit-base"
+
+
+class Segmenter:
+    """Segment Anything (ViT-B, Apache 2.0): the whole object under a clicked point."""
+
+    def __init__(self):
+        self.model = None
+        self.proc = None
+
+    def segment(self, img8, point, progress=None):
+        """img8 (H, W, 3) uint8, point (x, y) in 0..1. Returns a float mask (H, W) in 0..1."""
+        import torch
+        from transformers import SamModel, SamProcessor
+        from PIL import Image
+        if self.model is None:
+            if progress:
+                progress(0.05, "Loading segmentation model…")
+            self.proc = SamProcessor.from_pretrained(SEG_REPO)
+            dev = "cuda" if torch.cuda.is_available() else "cpu"
+            self.model = SamModel.from_pretrained(SEG_REPO).to(dev).eval()
+        h, w = img8.shape[:2]
+        im = Image.fromarray(img8)
+        px = [[[float(point[0]) * (w - 1), float(point[1]) * (h - 1)]]]
+        dev = next(self.model.parameters()).device
+        with torch.no_grad():
+            inp = self.proc(im, input_points=px, return_tensors="pt").to(dev)
+            out = self.model(**inp, multimask_output=True)
+        masks = self.proc.image_processor.post_process_masks(
+            out.pred_masks.cpu(), inp["original_sizes"].cpu(), inp["reshaped_input_sizes"].cpu())[0][0]
+        scores = out.iou_scores.cpu()[0, 0].numpy()
+        areas = masks.reshape(masks.shape[0], -1).float().mean(1).numpy()
+        # prefer the most confident mask; among near-equal scores take the larger (whole object,
+        # not one of its parts)
+        top = float(scores.max())
+        ok = [k for k in range(len(scores)) if scores[k] >= top - 0.12] or [int(scores.argmax())]
+        best = max(ok, key=lambda k: areas[k])
+        return masks[best].numpy().astype(np.float32)
+
+    def unload(self):
+        self.model = None
 
 
 class DepthEstimator:
@@ -314,7 +396,7 @@ class DepthEstimator:
 def _server_main(conn):
     """Child process: owns the GPU models (FLUX.2 klein, Depth Anything). Isolated from the GUI's
     threads, so native thread pools (PyTorch OpenMP vs. Qt/rawpy/numpy) can never deadlock it."""
-    editor, depth = None, None
+    editor, depth, seg = None, None, None
     while True:
         try:
             req = conn.recv()
@@ -326,17 +408,22 @@ def _server_main(conn):
                 return
             prog = lambda f, msg="": conn.send(("progress", float(f), str(msg)))
             if kind == "edit":
-                _, img8, prompt, steps, seed = req
+                _, img8, prompt, steps, seed = req[:5]
+                keep = req[5] if len(req) > 5 else None
                 if editor is None:
                     editor = LocalEditor()
-                out = editor.edit(img8, prompt, steps=steps, seed=seed, progress=prog)
+                out = editor.edit(img8, prompt, steps=steps, seed=seed, progress=prog, keep_mask=keep)
                 conn.send(("result", out))
+            elif kind == "segment":
+                if seg is None:
+                    seg = Segmenter()
+                conn.send(("result", seg.segment(req[1], req[2], progress=prog)))
             elif kind == "depth":
                 if depth is None:
                     depth = DepthEstimator()
                 conn.send(("result", depth.estimate(req[1], progress=prog)))
             elif kind == "unload":
-                editor, depth = None, None
+                editor, depth, seg = None, None, None
                 import gc
                 gc.collect()
                 try:
@@ -410,8 +497,11 @@ class AIProcess:
                 raise RuntimeError("The local AI stopped responding, so it was restarted. Please try again.")
 
     # convenience wrappers with the same shape as LocalEditor / DepthEstimator
-    def edit(self, img8, prompt, steps=4, seed=0, progress=None):
-        return self.call(("edit", img8, prompt, int(steps), int(seed)), progress)
+    def edit(self, img8, prompt, steps=4, seed=0, progress=None, keep_mask=None):
+        return self.call(("edit", img8, prompt, int(steps), int(seed), keep_mask), progress)
+
+    def segment(self, img8, point, progress=None):
+        return self.call(("segment", img8, tuple(point)), progress, stall=180)
 
     def estimate(self, img8, progress=None):
         return self.call(("depth", img8), progress, stall=180)

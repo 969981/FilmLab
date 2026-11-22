@@ -670,6 +670,28 @@ def merge_ai_bokeh(orig_lin, ai_srgb8, gain, focus=None, depth=None, strength=1.
         w = np.clip(1.0 - (dz - half) / fall, 0, 1) ** 2
         w = resize_linear(w.astype(np.float32), ah, aw)
         w = np.clip(guided_filter(o_small.mean(axis=2), w, max(2, int(max(ah, aw) / 200)), 1e-3), 0, 1)
+        R = max(3, int(max(ah, aw) / 50))          # reach of the AI's blur at its resolution
+        k = 2 * R + 1
+        # 1) Out-of-focus things IN FRONT of the focus plane come from the AI entirely, including
+        #    their thin outer parts (leaves, twigs) that the depth map tends to lose to the
+        #    background: no sharp original outline around a blurred foreground blob.
+        sd = resize_linear((dc - df).astype(np.float32), ah, aw)
+        front = np.clip((sd - half) / max(0.5 * fall, 1e-3), 0, 1)
+        front = ndimage.gaussian_filter(ndimage.grey_dilation(front, size=(k, k)), R / 3)
+        w = w * (1 - np.clip(front, 0, 1))
+        # 2) Behind the sharp subject, the AI's blur contains a blurred copy of the subject (a
+        #    dark or bright halo around its outline). A real lens never mixes the subject into
+        #    the background blur: rebuild that band from the surrounding AI background only.
+        sharp = np.clip(w * 1.5, 0, 1)
+        kr = R // 2 * 2 + 1                       # the halo is about half the blur reach wide
+        grown = ndimage.grey_dilation(sharp, size=(kr, kr))
+        ring = ndimage.gaussian_filter(np.clip(grown - sharp, 0, 1), R / 6) * (1 - front)
+        keep_bg = np.clip(1 - grown, 0, 1)
+        sf = R / 2.5
+        fill = ndimage.gaussian_filter(ai * keep_bg[..., None], (sf, sf, 0)) /             np.maximum(ndimage.gaussian_filter(keep_bg, sf)[..., None], 1e-3)
+        valid = np.clip(ndimage.gaussian_filter(keep_bg, sf) / 0.15, 0, 1)[..., None]
+        rw = (ring[..., None] * valid)
+        ai = np.clip(ai * (1 - rw) + fill * rw, 0, 1)
     else:
         # no depth: keep the original wherever the AI kept the original's edges
         band = lambda x: (ndimage.gaussian_filter(x.mean(axis=2), 1.0) -
@@ -687,6 +709,45 @@ def merge_ai_bokeh(orig_lin, ai_srgb8, gain, focus=None, depth=None, strength=1.
         exs = ndimage.gaussian_filter(exs, (sb, sb, 0))
         ai_lin = ai_lin + np.maximum(_resize_rgb(exs, H, W), 0) / gain
     return (ai_lin * (1 - Wf) + orig_lin * Wf).astype(np.float32), w
+
+
+def bokeh_refine_merge(pre_lin, ai_srgb8, gain, depth, focus=None):
+    """Retro bokeh, step 3. `pre_lin` is the physically defocused photo (depth_of_field: the
+    subject sharp, the background blur free of the subject, foreground spilling over it), the
+    AI has turned its blur into vintage-lens bokeh. Here the AI render gets the photo's colours
+    and local contrast back, and on the focus plane - where both images are sharp and therefore
+    agree - the photo's own pixels are used, so text and fine detail stay exact. There is no
+    seam to hide: around the subject both images already contain the same, halo-free blur."""
+    from .engine import srgb_encode, srgb_decode, resize_linear
+    H, W = pre_lin.shape[:2]
+    ai = ai_srgb8.astype(np.float32) / 255.0
+    ah, aw = ai.shape[:2]
+    if abs(ah / aw - H / W) > 0.01:
+        ah = int(round(aw * H / W))
+        ai = np.clip(_resize_rgb(ai, ah, aw), 0, 1)
+    pre_disp = srgb_encode(np.clip(pre_lin * gain, 0, 1)).astype(np.float32)
+    p_small = _resize_rgb(pre_disp, ah, aw)
+    ai = np.clip(align_to(ai, p_small), 0, 1)
+    sig = max(ah, aw) / 40.0
+    ai = np.clip(ai + ndimage.gaussian_filter(p_small - ai, (sig, sig, 0)), 0, 1)        # colours
+    def lstd(x):
+        m = ndimage.gaussian_filter(x, (sig, sig, 0))
+        return np.sqrt(ndimage.gaussian_filter((x - m) ** 2, (sig, sig, 0)) + 1e-6), m
+    sa, ma = lstd(ai)
+    so, _ = lstd(p_small)
+    ai = np.clip((ai - ma) * np.clip(so / sa, 0.5, 1.0) + ma, 0, 1)                    # contrast
+    # the focus plane: the same zone depth_of_field kept at zero blur
+    dc = clean_depth(depth)
+    df = focus_disparity(dc, focus)
+    w = np.clip(1.0 - (np.abs(dc - df) - 0.03) / 0.03, 0, 1).astype(np.float32)
+    w = np.clip(resize_linear(w, ah, aw), 0, 1)
+    w = np.clip(guided_filter(p_small.mean(axis=2), w, max(2, int(max(ah, aw) / 300)), 1e-3), 0, 1)
+    Wf = np.clip(resize_linear(w, H, W), 0, 1)[..., None]
+    ai_lin = srgb_decode(np.clip(_resize_rgb(ai, H, W), 0, 1)) / gain
+    ex = np.maximum(pre_lin * gain - 1.0, 0)                   # light above white the AI never saw
+    if ex.max() > 0:
+        ai_lin = ai_lin + _resize_rgb(_resize_rgb(ex.astype(np.float32), ah, aw), H, W) / gain
+    return (ai_lin * (1 - Wf) + pre_lin * Wf).astype(np.float32), w
 
 
 def lens_bokeh_from_ai(orig_lin, ai_srgb8, gain, focus=None, depth=None, strength=1.0):

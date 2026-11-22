@@ -51,16 +51,18 @@ def selftest(out_dir, raw=None, use_ai=False):
             try:
                 g = meter(img)
                 send = to_uint8(np.clip(img * g, 0, 1))
-                for n, (prompt, seed) in enumerate([("Make the sky a warm sunset.", 1),
-                                                    (ai.bokeh_prompt((0.5, 0.5), 1.0), 2)]):
-                    t = time.time()
-                    out = proc.edit(send, prompt, steps=4, seed=seed)
-                    Image.fromarray(out).save(os.path.join(out_dir, f"ai_edit{n + 1}.jpg"))
-                    say(f"AI edit {n + 1} ok", out.shape, f"{time.time() - t:.0f}s")
                 t = time.time()
-                dep = E.refine_depth(proc.estimate(send), send)
-                say("depth ok", dep.shape, f"{time.time() - t:.1f}s")
-                merged, _ = E.merge_ai_bokeh(img, out, g, (0.5, 0.5), dep)
+                out = proc.edit(send, "Make the sky a warm sunset.", steps=4, seed=1)
+                Image.fromarray(out).save(os.path.join(out_dir, "ai_edit1.jpg"))
+                say("AI edit 1 ok", out.shape, f"{time.time() - t:.0f}s")
+                t = time.time()
+                m = proc.segment(send, (0.5, 0.5))
+                say("segment ok", m.shape, f"area {float(m.mean()):.2f}", f"{time.time() - t:.1f}s")
+                t = time.time()
+                out = proc.edit(send, ai.bokeh_prompt((0.5, 0.5), 1.0), steps=4, seed=2, keep_mask=m)
+                Image.fromarray(out).save(os.path.join(out_dir, "ai_bokeh.jpg"))
+                say("AI bokeh (kept subject) ok", out.shape, f"{time.time() - t:.0f}s")
+                merged = E.merge_ai_result(img, out, g, preserve_detail=True)
                 save_image(os.path.join(out_dir, "bokeh_merge.jpg"), np.clip(merged * g, 0, 1))
                 say("bokeh merge ok", merged.shape)
             finally:

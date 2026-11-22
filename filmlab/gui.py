@@ -270,34 +270,41 @@ class Worker(QObject):
         self.finished.emit(job, (dst, merged, out8))
 
     def _bokeh(self, job, bok, geo, send):
-        """Retro lens bokeh: the AI re-renders the photo with a vintage-lens shallow depth of
-        field (sharp subject named by the user or by the clicked point), merged with the
-        full-resolution original exactly like a normal AI edit with "Preserve original detail"."""
+        """Retro lens bokeh rendered by the AI from the ORIGINAL photo (it sees everything, so the
+        blur is built from real detail). The focus is steered inside the generation: the object
+        under the focus point is segmented (Segment Anything) and held at the photo during the
+        denoising steps, so the AI renders the bokeh around a subject that stays sharp and makes
+        the transition itself - nothing is pasted back afterwards, no halos or seams.
+        Gemini (or no local AI): the focus is only described in the prompt."""
+        from scipy import ndimage
         from . import ai
         prog = self._prog("Bokeh: ")
-        prompt = ai.bokeh_prompt(bok["focus"], bok["strength"], bok.get("subject", ""))
+        gain = meter(downscale(geo, 1200), "matrix", False)
+        focus = bok["focus"]
+        keep = None
         if job["backend"] == "local":
             if self.local_ai is None:
                 self.local_ai = ai.AIProcess()
-            out8 = self.local_ai.edit(send, prompt, steps=job["steps"], seed=job["seed"], progress=prog)
+            if focus is None:
+                focus = E.auto_focus(send)
+            prog(0.05, "Finding the subject under the focus point…")
+            try:
+                m = self.local_ai.segment(send, focus)
+                k = max(3, int(max(m.shape) / 150)) | 1
+                keep = ndimage.gaussian_filter(ndimage.grey_dilation(m, size=(k, k)), k / 2)
+                job["note"] = f"Kept sharp: {100 * float(m.mean()):.0f}% of the photo."
+            except Exception as e:
+                job["note"] = f"Subject detection unavailable ({e}); focus follows the AI."
+        prompt = ai.bokeh_prompt(focus, bok["strength"], bok.get("subject", ""))
+        if job["backend"] == "local":
+            out8 = self.local_ai.edit(send, prompt, steps=job["steps"], seed=job["seed"], progress=prog,
+                                      keep_mask=keep)
         else:
             if self.gemini is None:
                 self.gemini = ai.GeminiEditor()
             out8 = self.gemini.edit(send, prompt, job["api_key"], job["model"], progress=prog)
-        # The AI cannot place the focus where the user clicked; the depth model can. Everything at
-        # the clicked point's distance is taken from the original (sharp), falling off with depth.
-        dep = None
-        if ai.depth_ai_available():
-            prog(0.9, "Measuring depth to place the focus…")
-            if self.local_ai is None:
-                self.local_ai = ai.AIProcess()
-            try:
-                dep = E.refine_depth(self.local_ai.estimate(send), send)
-            except Exception as e:
-                job["note"] = f"Depth model unavailable ({e}); focus follows the AI."
         prog(0.96, "Merging with full-resolution original…")
-        gain = meter(downscale(geo, 1200), "matrix", False)
-        merged, _ = E.merge_ai_bokeh(geo, out8, gain, bok["focus"], dep, strength=bok["strength"])
+        merged = E.merge_ai_result(geo, out8, gain, preserve_detail=True)
         self._save_ai(job, merged, out8)
 
     def job_unload_ai(self, job):
@@ -1058,9 +1065,10 @@ class MainWindow(QMainWindow):
         self.btn_bokeh.clicked.connect(self.run_bokeh)
         gl.addWidget(self.btn_bokeh)
         gl.addWidget(note("Shallow depth of field like an old 58 mm lens wide open: the AI engine selected above "
-                          "re-renders the photo with soft, swirly bokeh; a depth model then keeps everything at the "
-                          "distance of the point you click sharp (your original pixels). Strength = how shallow the "
-                          "focus zone is. Different seeds give different renders. Undo with ↶ Undo AI edit."))
+                          "re-renders the photo with soft, swirly bokeh. Click the subject with Pick focus point: it "
+                          "is outlined automatically and held sharp while the AI renders the blur around it. "
+                          "Strength = aperture (f/2 … f/1.2). Different seeds give different renders. Undo with "
+                          "↶ Undo AI edit."))
         pl.addWidget(gb)
         pl.addWidget(note(
             "AI edits change the digital photo itself (remove objects, change light, retouch). "

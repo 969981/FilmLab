@@ -667,7 +667,11 @@ class Engine:
             wl = white_level if white_level is not None else white_level_of(rgb)
             if wl > 0:
                 Mx = flat.max(axis=1)
-                wgt = np.clip((Mx / wl - 0.9) / 0.1, 0.0, 1.0) ** 2
+                t = np.clip((Mx / wl - 0.9) / 0.1, 0.0, 1.0)
+                wgt = (t * t * (3 - 2 * t)).reshape(H, W)          # smoothstep
+                # smooth in space too: noise around the clip edge must not turn into speckles
+                from scipy import ndimage as _nd
+                wgt = _nd.gaussian_filter(wgt, max(1.0, max(H, W) / 700.0)).reshape(-1)
                 flat = flat * (1.0 + wgt * np.float32(2.0 ** (3.5 * hx) - 1.0))[:, None]
         from .edits import local_adjust, lens_optics
         img2 = lens_optics(flat.reshape(H, W, 3), p, frame)
@@ -804,8 +808,13 @@ def white_level_of(rgb):
     mx = float(M.max())
     if mx <= 0:
         return 0.0
-    frac = float((M >= 0.985 * mx).mean())
-    return mx if frac > 1e-4 else 0.0
+    # A real clip is a SPIKE in the histogram: many pixels at (almost) exactly the maximum.
+    # A smooth bright sky also has pixels near its maximum, but spread out evenly, so compare
+    # the density of the top 0.3% band with the density of the band just below it.
+    top = float((M >= 0.997 * mx).mean())
+    below = float(((M >= 0.97 * mx) & (M < 0.997 * mx)).mean())
+    d_top, d_below = top / 0.003, below / 0.027
+    return mx if (top > 2e-4 and d_top > 5.0 * d_below) else 0.0
 
 
 def gamut_map(rgb):
