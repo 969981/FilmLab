@@ -663,7 +663,11 @@ def merge_ai_bokeh(orig_lin, ai_srgb8, gain, focus=None, depth=None, strength=1.
         dc = clean_depth(depth)
         df = focus_disparity(dc, focus)
         dz = np.abs(dc - df)
-        w = np.clip(1.0 - (dz - 0.04) / 0.10, 0, 1) ** 2
+        # depth of field: the zone kept sharp around the focus plane shrinks as the bokeh
+        # strength (aperture) grows - low strength keeps more of the scene in focus
+        st = max(float(strength), 0.3)
+        half, fall = 0.01 + 0.07 / st ** 1.5, 0.03 + 0.13 / st ** 1.5
+        w = np.clip(1.0 - (dz - half) / fall, 0, 1) ** 2
         w = resize_linear(w.astype(np.float32), ah, aw)
         w = np.clip(guided_filter(o_small.mean(axis=2), w, max(2, int(max(ah, aw) / 200)), 1e-3), 0, 1)
     else:

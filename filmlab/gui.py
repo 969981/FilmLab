@@ -284,9 +284,20 @@ class Worker(QObject):
             if self.gemini is None:
                 self.gemini = ai.GeminiEditor()
             out8 = self.gemini.edit(send, prompt, job["api_key"], job["model"], progress=prog)
+        # The AI cannot place the focus where the user clicked; the depth model can. Everything at
+        # the clicked point's distance is taken from the original (sharp), falling off with depth.
+        dep = None
+        if ai.depth_ai_available():
+            prog(0.9, "Measuring depth to place the focus…")
+            if self.local_ai is None:
+                self.local_ai = ai.AIProcess()
+            try:
+                dep = E.refine_depth(self.local_ai.estimate(send), send)
+            except Exception as e:
+                job["note"] = f"Depth model unavailable ({e}); focus follows the AI."
         prog(0.96, "Merging with full-resolution original…")
         gain = meter(downscale(geo, 1200), "matrix", False)
-        merged = E.merge_ai_result(geo, out8, gain, preserve_detail=True)
+        merged, _ = E.merge_ai_bokeh(geo, out8, gain, bok["focus"], dep, strength=bok["strength"])
         self._save_ai(job, merged, out8)
 
     def job_unload_ai(self, job):
@@ -1013,9 +1024,9 @@ class MainWindow(QMainWindow):
         self.btn_bokeh.clicked.connect(self.run_bokeh)
         gl.addWidget(self.btn_bokeh)
         gl.addWidget(note("Shallow depth of field like an old 58 mm lens wide open: the AI engine selected above "
-                          "re-renders the photo with soft, swirly bokeh and round out-of-focus highlights, keeping "
-                          "sharp what you name or click. Merged like a normal AI edit. Different seeds give "
-                          "different renders. Undo with ↶ Undo AI edit."))
+                          "re-renders the photo with soft, swirly bokeh; a depth model then keeps everything at the "
+                          "distance of the point you click sharp (your original pixels). Strength = how shallow the "
+                          "focus zone is. Different seeds give different renders. Undo with ↶ Undo AI edit."))
         pl.addWidget(gb)
         pl.addWidget(note(
             "AI edits change the digital photo itself (remove objects, change light, retouch). "

@@ -8,8 +8,8 @@ Download the installers from the [Releases](../../releases) page (Windows 10/11,
 
 | File | Contents | Size |
 |---|---|---|
-| `FilmLab-Setup-1.1.1-light.exe` | Film simulation, editing, carousel workflow, Gemini AI | 66 MB (240 MB installed) |
-| `FilmLab-Setup-1.1.1-full.exe` + `-full-1.bin` + `-full-2.bin` | Everything above + offline AI editor (FLUX.2 [klein] 4B, PyTorch/CUDA, NVIDIA GPU with 8 GB+ recommended) | 2.8 GB (4.6 GB installed) |
+| `FilmLab-Setup-1.1.2-light.exe` | Film simulation, editing, carousel workflow, Gemini AI | 66 MB (240 MB installed) |
+| `FilmLab-Setup-1.1.2-full.exe` + `-full-1.bin` + `-full-2.bin` | Everything above + offline AI editor (FLUX.2 [klein] 4B, PyTorch/CUDA, NVIDIA GPU with 8 GB+ recommended) | 2.8 GB (4.6 GB installed) |
 
 - For the full version, download the `.exe` and both `.bin` files into the same folder, then run the `.exe`.
 - The installer offers a desktop shortcut and an "Edit with FilmLab" right-click entry for RAF, DNG, JPG, PNG and TIFF files.
