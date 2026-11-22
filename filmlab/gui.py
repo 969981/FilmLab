@@ -20,7 +20,7 @@ from PySide6.QtGui import (QImage, QPixmap, QPainter, QColor, QPen, QAction, QKe
 from PySide6.QtWidgets import (
     QApplication, QMainWindow, QWidget, QHBoxLayout, QVBoxLayout, QFormLayout, QLabel,
     QSlider, QComboBox, QPushButton, QScrollArea, QGroupBox, QFileDialog, QSplitter,
-    QProgressBar, QStatusBar, QToolBar, QInputDialog, QMessageBox, QSpinBox, QSizePolicy,
+    QProgressBar, QProgressDialog, QStatusBar, QToolBar, QInputDialog, QMessageBox, QSpinBox, QSizePolicy,
     QToolButton, QTabWidget, QListWidget, QListWidgetItem, QAbstractItemView, QPlainTextEdit,
     QLineEdit, QCheckBox, QButtonGroup, QRadioButton, QGridLayout,
 )
@@ -305,6 +305,37 @@ class Worker(QObject):
             self.local_ai.kill()                # ends the AI process: frees all GPU and RAM
             self.local_ai = None
         self.finished.emit(job, None)
+
+
+class UpdateCheck(QThread):
+    """Asks GitHub for the latest release without blocking the UI."""
+    done = Signal(object, str)          # (release dict or None, error text)
+
+    def run(self):
+        from . import updater
+        try:
+            self.done.emit(updater.latest_release(), "")
+        except Exception as e:
+            self.done.emit(None, str(e))
+
+
+class UpdateDownload(QThread):
+    progress = Signal(float, float, str)
+    done = Signal(object, str)          # (installer exe path or None, error text)
+
+    def __init__(self, files):
+        super().__init__()
+        self.files = files
+        self.stop = False
+
+    def run(self):
+        from . import updater
+        try:
+            exe = updater.download(self.files, lambda d, t, n: self.progress.emit(d, t, n),
+                                   cancelled=lambda: self.stop)
+            self.done.emit(exe, "")
+        except Exception as e:
+            self.done.emit(None, str(e))
 
 
 class ThumbWorker(QObject):
@@ -687,6 +718,9 @@ class MainWindow(QMainWindow):
         self.a_zoom.setShortcut("Z")
         self.a_zoom.toggled.connect(self._toggle_zoom)
         tb.addAction(self.a_zoom)
+        a_upd = QAction("⟳ Check for updates", self)
+        a_upd.triggered.connect(lambda: self.check_updates(manual=True))
+        tb.addAction(a_upd)
         tb.addSeparator()
         tb.addWidget(QLabel(" Preview: "))
         self.cb_prev = QComboBox()
@@ -1757,6 +1791,95 @@ class MainWindow(QMainWindow):
         self.lbl_status.setText(f"Exporting {len(items)} photo(s), each with its own settings…")
         self._submit({"kind": "export", "items": items})
 
+    # ================================================================== updates
+    def check_updates(self, manual=False):
+        """Ask GitHub for a newer release (in the background). Automatic checks stay silent
+        when offline or up to date; a manual check always reports."""
+        if getattr(self, "_upd_thread", None) is not None and self._upd_thread.isRunning():
+            return
+        self._upd_manual = manual
+        self._upd_thread = UpdateCheck(self)
+        self._upd_thread.done.connect(self._update_checked)
+        self._upd_thread.start()
+        if manual:
+            self.lbl_status.setText("Checking GitHub for a new FilmLab version…")
+
+    def _update_checked(self, rel, err):
+        from . import __version__, updater
+        manual = self._upd_manual
+        if rel is None:
+            if manual:
+                QMessageBox.warning(self, "FilmLab", f"Could not reach GitHub to check for updates.\n\n{err}")
+            return
+        if not updater.is_newer(rel["tag"], __version__):
+            if manual:
+                QMessageBox.information(self, "FilmLab", f"You have the latest version ({__version__}).")
+            return
+        if not manual and self.settings.get("skip_version") == rel["tag"]:
+            return
+        notes = rel["notes"].strip()
+        if len(notes) > 1200:
+            notes = notes[:1200] + "…"
+        box = QMessageBox(self)
+        box.setWindowTitle("FilmLab update")
+        box.setIcon(QMessageBox.Information)
+        box.setText(f"<b>{rel['name']}</b> is available (you have {__version__}).")
+        box.setInformativeText("Update now? FilmLab downloads the installer, then closes so it can be replaced. "
+                               "Your presets, settings and AI model are kept.")
+        if notes:
+            box.setDetailedText(notes)
+        b_now = box.addButton("Update now", QMessageBox.AcceptRole)
+        b_later = box.addButton("Later", QMessageBox.RejectRole)
+        b_skip = box.addButton("Skip this version", QMessageBox.DestructiveRole)
+        box.setDefaultButton(b_now)
+        box.exec()
+        clicked = box.clickedButton()
+        if clicked is b_skip:
+            self.settings["skip_version"] = rel["tag"]
+            save_settings(self.settings)
+        elif clicked is b_now:
+            self._start_update(rel)
+
+    def _start_update(self, rel):
+        from . import updater
+        import webbrowser
+        if not FROZEN:                       # running from source: there is nothing to install
+            webbrowser.open(rel["url"])
+            return
+        files = updater.installer_files(rel, updater.edition())
+        if not files:
+            webbrowser.open(rel["url"])
+            return
+        total = sum(f[2] for f in files)
+        dlg = QProgressDialog(f"Downloading {rel['name']} ({total / 1e6:,.0f} MB)…", "Cancel", 0, 1000, self)
+        dlg.setWindowTitle("FilmLab update")
+        dlg.setWindowModality(Qt.WindowModal)
+        dlg.setMinimumDuration(0)
+        dlg.setAutoClose(False)
+        dlg.setAutoReset(False)
+        th = UpdateDownload(files)
+        self._dl_thread = th
+
+        def prog(d, t, name):
+            dlg.setValue(int(1000 * d / max(t, 1)))
+            dlg.setLabelText(f"Downloading {rel['name']}: {d / 1e6:,.0f} / {t / 1e6:,.0f} MB")
+
+        def finished(exe, err):
+            dlg.close()
+            if err:
+                QMessageBox.warning(self, "FilmLab", f"The update could not be downloaded.\n\n{err}")
+            elif exe:
+                try:
+                    updater.launch_installer(exe)
+                except Exception as e:
+                    QMessageBox.warning(self, "FilmLab", f"Could not start the installer:\n{e}\n\n{exe}")
+                    return
+                QApplication.instance().quit()
+        th.progress.connect(prog)
+        th.done.connect(finished)
+        dlg.canceled.connect(lambda: setattr(th, "stop", True))
+        th.start()
+
     def closeEvent(self, e):
         if getattr(self.worker, "local_ai", None) is not None:
             self.worker.local_ai.kill()             # the AI process must not outlive the window
@@ -1790,6 +1913,8 @@ def main():
     app.setPalette(pal)
     w = MainWindow()
     w.show()
+    if w.settings.get("check_updates", True):
+        QTimer.singleShot(4000, w.check_updates)
     files = [a for a in sys.argv[1:] if os.path.exists(a)]
     if files:
         w.add_photos(files)
