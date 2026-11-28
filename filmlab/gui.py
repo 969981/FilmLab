@@ -100,6 +100,16 @@ EDIT_SLIDERS = {
         ("lens_distortion", "Barrel distortion", 0.0, 1.0, 0.01, "Old wide/normal lenses bulge straight lines."),
         ("lens_ca", "Chromatic aberration", 0.0, 1.0, 0.01, "Red/blue colour fringes towards the corners."),
         ("lens_soft", "Soft corners", 0.0, 1.0, 0.01, "Sharp centre, softer edges, like old glass wide open."),
+        ("lens_swirl", "Swirl", 0.0, 1.0, 0.01,
+         "Helios/Petzval swirl: a circular smear that grows towards the edges of the frame."),
+        ("lens_glow", "Glow", 0.0, 1.0, 0.01,
+         "Spherical aberration wide open: a soft halo around everything, strongest on highlights."),
+        ("lens_veil", "Veiling glare", 0.0, 1.0, 0.01,
+         "Light scattered in uncoated glass: lifted shadows, lower contrast, a hazy look."),
+        ("lens_flare", "Flare & ghosts", 0.0, 1.0, 0.01,
+         "Bright light sources leave coloured ghost reflections across the frame and a warm veil."),
+        ("lens_fringe", "Purple fringing", 0.0, 1.0, 0.01,
+         "Purple/violet edges around very bright, high-contrast highlights."),
     ],
 }
 CROP_RATIOS = [("Free", None), ("Original", "orig"), ("1:1", 1.0), ("3:2", 1.5), ("2:3", 2 / 3),
@@ -934,6 +944,17 @@ class MainWindow(QMainWindow):
         gl.addWidget(b)
         pl.addWidget(gb)
 
+        gb = QGroupBox("Lens profile")
+        gl = QVBoxLayout(gb)
+        self.cb_lens = QComboBox()
+        self.cb_lens.addItem("— choose a lens character —", None)
+        for name in E.LENS_PROFILES:
+            self.cb_lens.addItem(name, name)
+        self.cb_lens.activated.connect(self._on_lens_profile)
+        gl.addWidget(self.cb_lens)
+        gl.addWidget(note("Sets vignetting and the Vintage lens sliders below in one click; fine-tune them afterwards."))
+        pl.addWidget(gb)
+
         for group, items in EDIT_SLIDERS.items():
             self._slider_group(group, items, pl)
 
@@ -1263,10 +1284,18 @@ class MainWindow(QMainWindow):
         src, name = d
         p = dict(DEFAULTS)
         # keep the photo's own light edits, take the film look from the preset
-        for k in ("highlights", "shadows", "vignette", "temperature", "tint", "meter_mode"):
+        for k in ("highlights", "shadows", "vignette", "temperature", "tint", "meter_mode") + E.LENS_KEYS:
             p[k] = self.params.get(k, DEFAULTS[k])
         p.update(PRESETS[name] if src == "builtin" else self.user_presets[name])
         p["seed"] = self.params.get("seed", DEFAULTS["seed"])
+        self.apply_params(p)
+
+    def _on_lens_profile(self, idx):
+        name = self.cb_lens.itemData(idx)
+        if not name:
+            return
+        p = dict(self.params)
+        p.update(E.LENS_PROFILES[name])
         self.apply_params(p)
 
     def save_preset(self):

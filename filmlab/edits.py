@@ -189,41 +189,163 @@ def merge_ai_result(orig_lin, ai_srgb8, gain, preserve_detail=True):
 
 
 # ----------------------------------------------------------------------------- vintage lens
+LENS_KEYS = ("lens_distortion", "lens_ca", "lens_soft", "lens_swirl", "lens_glow", "lens_veil",
+             "lens_flare", "lens_fringe")
+
+# One-click lens characters (values for the sliders above; vignette lives in Light & colour).
+LENS_PROFILES = {
+    "None (clean modern lens)": dict(lens_distortion=0, lens_ca=0, lens_soft=0, lens_swirl=0, lens_glow=0,
+                                     lens_veil=0, lens_flare=0, lens_fringe=0, vignette=0),
+    "Helios 44-2 (swirly 58 mm)": dict(lens_distortion=0.1, lens_ca=0.3, lens_soft=0.35, lens_swirl=0.65,
+                                       lens_glow=0.3, lens_veil=0.15, lens_flare=0.35, lens_fringe=0.2,
+                                       vignette=0.35),
+    "Petzval (strong swirl, soft edges)": dict(lens_distortion=0.0, lens_ca=0.25, lens_soft=0.75,
+                                               lens_swirl=1.0, lens_glow=0.4, lens_veil=0.2, lens_flare=0.2,
+                                               lens_fringe=0.15, vignette=0.55),
+    "Uncoated 1950s (glow, low contrast)": dict(lens_distortion=0.05, lens_ca=0.2, lens_soft=0.3,
+                                                lens_swirl=0.15, lens_glow=0.55, lens_veil=0.6, lens_flare=0.6,
+                                                lens_fringe=0.1, vignette=0.3),
+    "Toy camera (plastic lens)": dict(lens_distortion=0.45, lens_ca=0.6, lens_soft=1.0, lens_swirl=0.2,
+                                      lens_glow=0.35, lens_veil=0.35, lens_flare=0.3, lens_fringe=0.3,
+                                      vignette=0.8),
+    "Cheap kit zoom (fringing)": dict(lens_distortion=0.3, lens_ca=0.55, lens_soft=0.25, lens_swirl=0.0,
+                                      lens_glow=0.1, lens_veil=0.1, lens_flare=0.2, lens_fringe=0.6,
+                                      vignette=0.25),
+}
+
+
+def _lum(img):
+    return img @ np.array([0.2126, 0.7152, 0.0722], np.float32)
+
+
 def lens_optics(img, p, frame=None):
-    """Optics of an old lens, applied to the scene light before the film:
-    barrel distortion, lateral chromatic aberration (red/blue magnified differently) and
-    corner softness. frame = (y0, x0, FH, FW) for crops of a larger frame."""
-    k = float(p.get("lens_distortion", 0.0))
-    ca = float(p.get("lens_ca", 0.0))
-    soft = float(p.get("lens_soft", 0.0))
-    if not (k or ca or soft):
+    """Optics of an old lens, applied to the scene light before the film (so grain, halation
+    and the film's response stay physically consistent on top of it):
+    - barrel distortion and lateral chromatic aberration (red/blue magnified differently);
+    - swirl: off-axis sagittal blur (Helios/Petzval), a rotational smear growing to the edges;
+    - soft corners (field curvature / off-axis aberrations);
+    - glow: spherical aberration wide open, a soft halo of every point (strongest on highlights);
+    - veiling glare: light scattered inside uncoated glass, lifting shadows, lowering contrast;
+    - flare: ghost reflections of bright light sources mirrored through the frame centre, plus
+      a warm veil around them;
+    - purple fringing: longitudinal CA at high-contrast edges of bright highlights.
+    All strengths are relative to the image itself (scene-light units), so they work the same on
+    RAW and JPEG. frame = (y0, x0, FH, FW) for crops of a larger frame."""
+    vals = {k: float(p.get(k, 0.0)) for k in LENS_KEYS}
+    if not any(vals.values()):
         return img
+    from .engine import blur
+    k, ca, soft = vals["lens_distortion"], vals["lens_ca"], vals["lens_soft"]
     H, W = img.shape[:2]
     y0, x0, FH, FW = frame if frame else (0, 0, H, W)
+    L = max(FH, FW)
     R = 0.5 * math.hypot(FH, FW)
     cy, cx = (FH - 1) / 2.0 - y0, (FW - 1) / 2.0 - x0
     dy = ((np.arange(H, dtype=np.float32) - cy) / R)[:, None]
     dx = ((np.arange(W, dtype=np.float32) - cx) / R)[None, :]
     r2 = dy * dy + dx * dx
-    out = img
+    out = img.astype(np.float32)
+    bl3 = lambda a, sg: np.stack([blur(np.ascontiguousarray(a[..., c]), sg) for c in range(3)], axis=-1)
+
+    # --- geometry: distortion + lateral CA (one resampling)
     if k or ca:
         a = 0.18 * k                                   # barrel: magnification falls off with radius
         base = (1.0 + a * r2) / (1.0 + a)              # zoomed so the corners stay filled
-        out = np.empty_like(img)
-        for c, s in enumerate((1.0 + 0.0025 * ca, 1.0, 1.0 - 0.0025 * ca)):
-            f = base * s
+        res = np.empty_like(out)
+        for c, sc in enumerate((1.0 + 0.0025 * ca, 1.0, 1.0 - 0.0025 * ca)):
+            f = base * sc
             sy = cy + dy * R * f
             sx = cx + dx * R * f
-            out[..., c] = ndimage.map_coordinates(img[..., c], [np.broadcast_to(sy, (H, W)),
+            res[..., c] = ndimage.map_coordinates(out[..., c], [np.broadcast_to(sy, (H, W)),
                                                                 np.broadcast_to(sx, (H, W))],
                                                   order=1, mode="nearest", prefilter=False)
+        out = res
+
+    # --- swirl: rotational (sagittal) smear, zero at the centre, growing towards the edges
+    sw = vals["lens_swirl"]
+    if sw > 0:
+        n = 9
+        rr = np.sqrt(r2)
+        amp = sw * 0.022 * np.clip((rr - 0.25) / 0.75, 0, 1) ** 1.6          # radians at the edge
+        acc = np.zeros_like(out)
+        Y = np.broadcast_to(dy * R, (H, W)); X = np.broadcast_to(dx * R, (H, W))
+        for i in range(n):
+            t = (i - (n - 1) / 2) / ((n - 1) / 2)
+            ang = amp * t
+            ca_, sa_ = np.cos(ang), np.sin(ang)
+            sy = cy + Y * ca_ + X * sa_
+            sx = cx - Y * sa_ + X * ca_
+            for c in range(3):
+                acc[..., c] += ndimage.map_coordinates(out[..., c], [sy, sx], order=1, mode="nearest",
+                                                       prefilter=False)
+        out = acc / n
+
+    # --- soft corners
     if soft:
-        from .engine import blur
-        sig = soft * 0.0035 * max(FH, FW)
+        sig = soft * 0.0035 * L
         w = (np.clip((r2 - 0.2) / 0.7, 0, 1) ** 1.5 * min(soft, 1.0))[..., None].astype(np.float32)
-        bl = np.stack([blur(np.ascontiguousarray(out[..., c]), sig) for c in range(3)], axis=-1)
-        out = out * (1 - w) + bl * w
-    return out.astype(np.float32)
+        out = out * (1 - w) + bl3(out, sig) * w
+
+    lum = _lum(out)
+    med = float(np.median(lum)) + 1e-6
+
+    # --- purple fringing: edges of bright highlights (before glow/flare soften them)
+    fr = vals["lens_fringe"]
+    if fr > 0:
+        thr = max(float(np.percentile(lum, 99.0)), 3.0 * med)
+        B = np.clip((lum - thr) / thr, 0, 1).astype(np.float32)
+        if B.any():
+            sg = max(1.0, 0.0012 * L)
+            halo = np.clip(blur(B, sg) * 1.6 - B, 0, 1)
+            out = out + (fr * 1.2 * thr) * halo[..., None] * np.array([0.55, 0.08, 0.85], np.float32)
+
+    # --- glow (spherical aberration): soft halo of every point, strongest from highlights
+    gl = vals["lens_glow"]
+    if gl > 0:
+        a = 0.28 * gl
+        hal = bl3(out, 0.008 * L)
+        hi = np.clip((lum - 2.0 * med) / (6.0 * med), 0, 1)[..., None]
+        out = out * (1 - a) + hal * a + bl3(out * hi, 0.02 * L) * (0.6 * gl)
+
+    # --- flare: ghosts of bright sources mirrored through the centre + warm veiling flare
+    fl = vals["lens_flare"]
+    if fl > 0:
+        lum2 = _lum(out)
+        S = np.clip(lum2 - 6.0 * med, 0, None).astype(np.float32)   # light sources: far above the scene
+        if S.any():
+            f = max(1.0, L / 700.0)                                   # work on a ~700 px grid
+            sh, sw_ = max(8, int(H / f)), max(8, int(W / f))
+            from .engine import resize_linear
+            Ss = resize_linear(S, sh, sw_)
+            ys = (np.arange(sh, dtype=np.float32) + 0.5) * H / sh - 0.5
+            xs = (np.arange(sw_, dtype=np.float32) + 0.5) * W / sw_ - 0.5
+            YY, XX = np.meshgrid(ys, xs, indexing="ij")
+            ghosts = np.zeros((sh, sw_, 3), np.float32)
+            for scale, size, tint in ((-0.55, 0.010, (0.35, 0.75, 1.0)), (-0.25, 0.022, (1.0, 0.75, 0.3)),
+                                      (0.42, 0.016, (0.45, 1.0, 0.55)), (-1.0, 0.035, (1.0, 0.55, 0.85))):
+                # a ghost at image point x shows the source at c + (x - c) / scale
+                sy = (cy + (YY - cy) / scale) * sh / H
+                sx = (cx + (XX - cx) / scale) * sw_ / W
+                g = ndimage.map_coordinates(Ss, [sy, sx], order=1, mode="constant", cval=0.0)
+                g = ndimage.gaussian_filter(g, max(1.0, size * max(sh, sw_)))
+                ghosts += g[..., None] * np.array(tint, np.float32) * (0.10 / abs(scale) ** 0.5)
+            veil = ndimage.gaussian_filter(Ss, 0.08 * max(sh, sw_))[..., None] * np.array([1.0, 0.82, 0.6],
+                                                                                         np.float32)
+            # how strong the ghosts get depends on how bright the sources are (a lamp or the sun:
+            # clearly visible; a bright window: faint); peaks are set relative to the scene
+            src = float(np.clip(S.max() / (25.0 * med), 0, 1))
+            ghosts *= (2.5 * med * src) / max(float(ghosts.max()), 1e-9)
+            veil *= (1.2 * med * src) / max(float(veil.max()), 1e-9)
+            add = (ghosts + veil) * fl
+            out = out + np.stack([resize_linear(add[..., c], H, W) for c in range(3)], axis=-1)
+
+    # --- veiling glare: scattered light lifts the blacks, lowers contrast (global + wide halo)
+    vg = vals["lens_veil"]
+    if vg > 0:
+        wide = bl3(out, 0.15 * L)
+        out = out + vg * (0.06 * wide + 0.025 * float(_lum(out).mean()))
+
+    return np.maximum(out, 0).astype(np.float32)
 
 
 # ----------------------------------------------------------------------------- retro bokeh

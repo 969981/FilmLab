@@ -5,7 +5,7 @@
   #define Flavor "light"
 #endif
 #define MyAppName "FilmLab"
-#define MyAppVersion "1.1.4"
+#define MyAppVersion "1.1.5"
 #define MyAppExe "FilmLab.exe"
 #if Flavor == "full"
   #define FlavorName "with local AI"

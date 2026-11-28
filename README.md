@@ -8,8 +8,8 @@ Download the installers from the [Releases](../../releases) page (Windows 10/11,
 
 | File | Contents | Size |
 |---|---|---|
-| `FilmLab-Setup-1.1.4-light.exe` | Film simulation, editing, carousel workflow, Gemini AI | 66 MB (240 MB installed) |
-| `FilmLab-Setup-1.1.4-full.exe` + `-full-1.bin` + `-full-2.bin` | Everything above + offline AI editor (FLUX.2 [klein] 4B, PyTorch/CUDA, NVIDIA GPU with 8 GB+ recommended) | 2.8 GB (4.6 GB installed) |
+| `FilmLab-Setup-1.1.5-light.exe` | Film simulation, editing, carousel workflow, Gemini AI | 66 MB (240 MB installed) |
+| `FilmLab-Setup-1.1.5-full.exe` + `-full-1.bin` + `-full-2.bin` | Everything above + offline AI editor (FLUX.2 [klein] 4B, PyTorch/CUDA, NVIDIA GPU with 8 GB+ recommended) | 2.8 GB (4.6 GB installed) |
 
 - For the full version, download the `.exe` and both `.bin` files into the same folder, then run the `.exe`.
 - FilmLab checks GitHub for a newer release a few seconds after it starts and offers to download and install it (or use **⟳ Check for updates** in the toolbar). "Skip this version" silences that release.
@@ -51,6 +51,8 @@ Full-resolution export is deliberately slow: about 1 minute for 13 MP and about 
   - white balance (temperature, tint);
   - lens vignetting.
 - **Dodge & burn:** a darkroom brush you paint on the photo (**B** toggles it, Ctrl+Z undoes a stroke). Strokes accumulate like holding back or adding light under an enlarger.
+
+- **Vintage lens & Lens profile:** barrel distortion, chromatic aberration, soft corners, Helios/Petzval swirl, glow (spherical aberration), veiling glare, flare & ghost reflections and purple fringing, plus one-click lens characters (Helios 44-2, Petzval, uncoated 1950s, toy camera, cheap kit zoom).
 
 All manual edits act on the scene light *before* the film simulation, so grain, halation and colour response stay physically consistent.
 
